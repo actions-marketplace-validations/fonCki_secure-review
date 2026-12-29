@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import type { Finding } from '../findings/schema.js';
+import { scrubbedEnv } from '../util/child-env.js';
 
 export interface SemgrepResult {
   available: boolean;
@@ -35,7 +36,9 @@ export async function runSemgrep(path: string, reviewerName = 'semgrep'): Promis
     const { stdout, stderr, exitCode } = await run('semgrep', args);
     // Semgrep exits 1 when findings are present — that's not an error for us.
     if (exitCode !== 0 && exitCode !== 1) {
-      return { available: false, findings: [], error: stderr.trim() };
+      // `--quiet` leaves stderr empty for most failures; say at least that it failed.
+      const detail = stderr.trim().split('\n').pop() ?? '';
+      return { available: false, findings: [], error: detail || `semgrep exited ${exitCode}` };
     }
     const parsed = JSON.parse(stdout) as {
       results?: Array<{
@@ -61,6 +64,9 @@ export async function runSemgrep(path: string, reviewerName = 'semgrep'): Promis
     }));
     return { available: true, findings, raw: parsed };
   } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 'ENOENT') {
+      return { available: false, findings: [], error: 'not installed (pip install semgrep)' };
+    }
     return { available: false, findings: [], error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -85,7 +91,7 @@ function normalizeSemgrepSeverity(s?: string): Finding['severity'] {
 
 function run(bin: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: scrubbedEnv() });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => {
